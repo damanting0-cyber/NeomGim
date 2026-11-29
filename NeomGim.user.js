@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NeomGim
 // @namespace    neomgim
-// @version      1.46.0
+// @version      1.47.0
 // @description  이제 편하게 넘김.
 // @match        https://hitomi.la/*
 // @run-at       document-start
@@ -24,7 +24,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.46.0';
+  const VERSION = '1.47.0';
   const LANG = 'korean';
   const KOREAN_LINK = `/index-${LANG}.html`;
   const TOP_W = 760;
@@ -302,7 +302,10 @@
           '.content > div[class]:not([class*="-"]), .top-content > div[class]:not([class*="-"]) {' +
           'min-height:40px!important;max-height:40px!important;overflow:hidden!important;' +
           'opacity:0!important;pointer-events:none!important;margin:0!important;padding:0!important;}' +
-          'iframe[src*="//"]:not([src*="hitomi.la"]) { display:none!important; }';
+          'iframe[src*="//"]:not([src*="hitomi.la"]) { display:none!important; }' +
+          (!IS_READER && !/^\/galleries\//.test(location.pathname)
+            ? '.content > div[class]:not([class*="-"]), .top-content > div[class]:not([class*="-"]), .top-content { display:none!important; }'
+            : '');
         (document.head || document.documentElement).appendChild(st);
       } catch (e) {}
     });
@@ -442,10 +445,27 @@
       } catch (e) {}
     });
   }
+  function alignToSnap() {
+    try {
+      const snap = readSnap();
+      if (!snap || snap.url !== location.href) return false;
+      for (const c of snap.cards) {
+        const h = document.querySelector('.hk-card-host[data-hk-id="' + c.id + '"]');
+        if (!h) continue;
+        const r = h.getBoundingClientRect();
+        if (!r.height) continue;
+        const d = Math.round(r.top - c.y);
+        if (Math.abs(d) > 2) window.scrollBy(0, d);
+        return true;
+      }
+    } catch (e) {}
+    return false;
+  }
   function dropBackCover() {
     const b = backCover;
     if (!b) return;
     backCover = null;
+    if (alignToSnap()) { try { guardScroll(window.scrollY); } catch (e) {} }
     b.style.setProperty('opacity', '0', 'important');
     setTimeout(() => { try { b.remove(); } catch (e) {} }, 220);
   }
@@ -2890,9 +2910,12 @@
     const hosts = ['https://ltn.gold-usergeneratedcontent.net/', 'https://ltn.hitomi.la/'];
     const decode = buf => {
       if (!buf || !buf.byteLength) return null;
+      if (buf.byteLength % 4) return null;
       const dv = new DataView(buf), out = [];
       for (let i = 0; i + 4 <= buf.byteLength; i += 4) out.push(dv.getInt32(i, false));
-      return out.length ? out : null;
+      // HTML 오류 페이지 같은 엉뚱한 응답을 걸러낸다 (작품 번호는 1 ~ 1억 사이)
+      const ok = out.filter(v => v > 0 && v < 100000000);
+      return ok.length && ok.length >= out.length * 0.95 ? ok : null;
     };
     const tryAt = i => {
       if (i >= hosts.length * 2) return Promise.resolve(null);
