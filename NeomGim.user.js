@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NeomGim
 // @namespace    neomgim
-// @version      1.45.0
+// @version      1.46.0
 // @description  이제 편하게 넘김.
 // @match        https://hitomi.la/*
 // @run-at       document-start
@@ -24,7 +24,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.45.0';
+  const VERSION = '1.46.0';
   const LANG = 'korean';
   const KOREAN_LINK = `/index-${LANG}.html`;
   const TOP_W = 760;
@@ -2839,6 +2839,70 @@
       .finally(() => clearTimeout(t));
   }
 
+  const gjCache = new Map();
+  function fetchGalleryJson(gid) {
+    gid = String(gid);
+    if (gjCache.has(gid)) return gjCache.get(gid);
+    const parse = t => {
+      if (!t) return null;
+      const i = t.indexOf('{');
+      if (i < 0) return null;
+      try { const o = JSON.parse(t.slice(i).replace(/;\s*$/, '')); return o && typeof o === 'object' ? o : null; } catch (e) { return null; }
+    };
+    const sources = [
+      () => gmGet('https://ltn.hitomi.la/galleries/' + gid + '.js'),
+      () => fetchT('https://ltn.hitomi.la/galleries/' + gid + '.js', { credentials: 'omit' }, 8000).then(r => (r.ok ? r.text() : '')),
+      () => fetchT('/galleries/' + gid + '.js', { credentials: 'same-origin' }, 8000).then(r => (r.ok ? r.text() : ''))
+    ];
+    const tryAt = i => {
+      if (i >= sources.length) return Promise.resolve(null);
+      return sources[i]().then(parse).then(o => o || tryAt(i + 1)).catch(() => tryAt(i + 1));
+    };
+    const pr = tryAt(0).then(o => { if (!o) gjCache.delete(gid); return o; });
+    gjCache.set(gid, pr);
+    if (gjCache.size > 300) gjCache.delete(gjCache.keys().next().value);
+    return pr;
+  }
+
+  // 작가 · 그룹의 작품 번호 목록 (히토미 색인 파일 .nozomi: 4바이트 큰 끝 정수가 이어진 것)
+  function gmGetBuf(url) {
+    return new Promise((res, rej) => {
+      const x = gmXhr();
+      if (!x) { rej(new Error('no gm')); return; }
+      let done = false;
+      const t = setTimeout(() => { if (!done) { done = true; rej(new Error('timeout')); } }, 10000);
+      try {
+        const r0 = x({
+          method: 'GET', url, responseType: 'arraybuffer', timeout: 9000,
+          onload: r => {
+            if (done) return; done = true; clearTimeout(t);
+            if (r.status >= 200 && r.status < 300 && r.response) res(r.response); else rej(new Error('HTTP ' + r.status));
+          },
+          onerror: () => { if (!done) { done = true; clearTimeout(t); rej(new Error('network')); } },
+          ontimeout: () => { if (!done) { done = true; clearTimeout(t); rej(new Error('timeout')); } }
+        });
+        if (r0 && typeof r0.catch === 'function') r0.catch(() => {});
+      } catch (e) { if (!done) { done = true; clearTimeout(t); rej(e); } }
+    });
+  }
+  function fetchTagIds(area, name) {
+    const path = 'n/' + area + '/' + encodeURIComponent(String(name).toLowerCase()) + '-' + LANG + '.nozomi';
+    const hosts = ['https://ltn.gold-usergeneratedcontent.net/', 'https://ltn.hitomi.la/'];
+    const decode = buf => {
+      if (!buf || !buf.byteLength) return null;
+      const dv = new DataView(buf), out = [];
+      for (let i = 0; i + 4 <= buf.byteLength; i += 4) out.push(dv.getInt32(i, false));
+      return out.length ? out : null;
+    };
+    const tryAt = i => {
+      if (i >= hosts.length * 2) return Promise.resolve(null);
+      const u = hosts[i % hosts.length] + path;
+      const get = i < hosts.length ? gmGetBuf(u) : fetchT(u, { credentials: 'omit' }, 9000).then(r => (r.ok ? r.arrayBuffer() : null));
+      return get.then(decode).then(a => a || tryAt(i + 1)).catch(() => tryAt(i + 1));
+    };
+    return tryAt(0);
+  }
+
   function fetchGalleryFiles(gid) {
     const parse = t => {
       if (!t) return null;
@@ -5486,7 +5550,16 @@
     async function loadArtistPicks(id, box, head) {
       const my = ++pickSeq;
       let info = null;
-      try { info = await fxLoadInfo(id); } catch (e) {}
+      // 작품 정보 파일에서 제목 · 작가를 먼저 (사이트 화면에서 못 읽는 경우가 있다)
+      try {
+        const o = await fetchGalleryJson(id);
+        if (o) info = {
+          title: o.title || o.japanese_title || '',
+          artists: (o.artists || []).map(a => a.artist).filter(Boolean),
+          groups: (o.groups || []).map(a => a.group).filter(Boolean)
+        };
+      } catch (e) {}
+      if (!info || (!info.artists.length && !info.groups.length)) { try { info = await fxLoadInfo(id); } catch (e) {} }
       if (my !== pickSeq || panelMode !== 'link') return;
       const who = info && (info.artists.length ? { k: 'artist', n: info.artists[0] } : info.groups.length ? { k: 'group', n: info.groups[0] } : null);
       if (!who) { box.textContent = ''; box.appendChild(el('div', 'muted', '작가 정보가 없어서 고를 수 없어요. 품번을 적어 주세요.')); return; }
@@ -5540,6 +5613,43 @@
         if (more) box.appendChild(btn('더 불러오기', 'sm more', more));
         growFrom(h0);
       };
+      // 먼저 색인 파일로 작품 번호를 받고, 제목은 작품 정보 파일에서 (최근 것부터 30개씩)
+      let ids = null;
+      try { ids = await fetchTagIds(who.k, who.n); } catch (e) {}
+      if (my !== pickSeq) return;
+      if (ids && ids.length) {
+        ids = ids.map(String).filter(x => x !== String(id));
+        let at = 0;
+        const loadMore = async () => {
+          const chunk = ids.slice(at, at + 30);
+          at += chunk.length;
+          const res = new Array(chunk.length);
+          let k = 0;
+          const worker = async () => {
+            while (k < chunk.length) {
+              const j = k++;
+              try { res[j] = await fetchGalleryJson(chunk[j]); } catch (e) { res[j] = null; }
+            }
+          };
+          await Promise.all([worker(), worker(), worker(), worker(), worker()]);
+          if (my !== pickSeq) return;
+          res.forEach((o, j) => {
+            const wid = chunk[j];
+            if (seen.has(wid)) return;
+            const lang = o && (o.language || '');
+            if (o && lang && lang !== LANG) return;
+            seen.add(wid);
+            const title = (o && (o.title || o.japanese_title)) || ('No. ' + wid);
+            const n = normTitle(title);
+            const sp = sharePrefix(curN, n);
+            const rec = curN.length >= 2 && n.length >= 2 && sp >= Math.min(6, Math.max(2, Math.floor(Math.min(curN.length, n.length) * 0.6)));
+            items.push({ id: wid, title, rec });
+          });
+          paint(at < ids.length ? () => { box.querySelectorAll('.more').forEach(n => { n.disabled = true; n.textContent = '불러오는 중…'; }); loadMore(); } : null);
+        };
+        loadMore();
+        return;
+      }
       let page = 1;
       const loadPage = async () => {
         const url = base + (page > 1 ? '?page=' + page : '');
