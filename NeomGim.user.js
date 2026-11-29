@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NeomGim
 // @namespace    neomgim
-// @version      1.39.0
+// @version      1.40.0
 // @description  이제 편하게 넘김.
 // @match        https://hitomi.la/*
 // @run-at       document-start
@@ -24,7 +24,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.39.0';
+  const VERSION = '1.40.0';
   const LANG = 'korean';
   const KOREAN_LINK = `/index-${LANG}.html`;
   const TOP_W = 760;
@@ -416,6 +416,33 @@
   }, true));
   window.addEventListener('blur', () => { peekDown.clear(); peekOff(); peekHeld = false; });
   document.addEventListener('visibilitychange', () => { if (document.hidden) { peekDown.clear(); peekOff(); } });
+
+  // 끌어 닫기로 돌아온 목록: 진짜 목록이 자리 잡을 때까지 기록해 둔 같은 화면을 덮어 둔다 (깜박임 없게)
+  let backCover = null;
+  if (!IS_READER) {
+    let fromDis = false;
+    try { fromDis = sessionStorage.getItem('hk_from_dismiss') === '1'; sessionStorage.removeItem('hk_from_dismiss'); } catch (e) {}
+    if (fromDis) onRoot(() => {
+      try {
+        const snap = readSnap();
+        if (!snap || snap.url !== location.href) return;
+        backCover = buildBack(snap);
+        const dm = backCover.querySelector('.hk-back-dim');
+        if (dm) dm.remove();
+        backCover.style.setProperty('z-index', '2147483640', 'important');
+        backCover.style.setProperty('transition', 'opacity .18s ease', 'important');
+        document.documentElement.appendChild(backCover);
+        setTimeout(dropBackCover, 3500);
+      } catch (e) {}
+    });
+  }
+  function dropBackCover() {
+    const b = backCover;
+    if (!b) return;
+    backCover = null;
+    b.style.setProperty('opacity', '0', 'important');
+    setTimeout(() => { try { b.remove(); } catch (e) {} }, 220);
+  }
 
   // 새로고침 직후 원래 히토미 화면이 잠깐 보이지 않도록, 스크립트가 시작되자마자 (모든 페이지에서) 화면을 가린다.
   // 첫 정리가 끝나면 걷히고, 혹시 문제가 생겨도 3초 뒤에는 저절로 걷힌다.
@@ -2636,6 +2663,8 @@
 
   function endRestore() {
     try { document.documentElement.classList.remove('hk-restoring'); } catch (e) {}
+    // 목록이 제자리를 찾고 카드가 그려질 시간을 조금 준 뒤 덮개를 걷는다
+    if (backCover) setTimeout(dropBackCover, 120);
   }
 
   function giveUpScroll() {
@@ -3494,8 +3523,14 @@
     let fitRaf = 0;
     const fitSoon = () => { if (!fitRaf) fitRaf = requestAnimationFrame(() => { fitRaf = 0; fitBar(); }); };
     // 아래쪽 툴바에 가려지는 높이 (iOS 26 사파리): 하단 버튼을 그만큼 올린다
+    let lastVB = '';
     const setVB = () => {
-      try { document.documentElement.style.setProperty('--hk-vb', (viewBox().tb || 0) + 'px'); } catch (e) {}
+      try {
+        const v = (viewBox().tb || 0) + 'px';
+        if (v === lastVB) return;
+        lastVB = v;
+        document.documentElement.style.setProperty('--hk-vb', v);
+      } catch (e) {}
     };
     setVB();
     window.addEventListener('resize', () => { setVB(); fitSoon(); });
@@ -6703,7 +6738,7 @@
     const im = pageReady(idx);
     if (!im) return;
     const l = fitLayer(im.src, im.naturalWidth, im.naturalHeight);
-    l.style.opacity = '0';
+    l.style.opacity = '0.01';
     l.style.transform = 'translate3d(0,0,0)';
     ensureWrap().appendChild(l);
     const img = l.firstChild;
@@ -7329,7 +7364,19 @@
     }
     tweenDismiss(to, 340, easeOut, () => {
       try { sessionStorage.setItem('hk_from_dismiss', '1'); } catch (e) {}
-      goBackToList();
+      let ref = null;
+      try { ref = document.referrer ? new URL(document.referrer) : null; } catch (e) {}
+      const snapUrl = dis && dis.snap ? dis.snap.url : '';
+      let same = false;
+      try {
+        const su = snapUrl ? new URL(snapUrl) : null;
+        same = !!(ref && su && ref.origin === location.origin && ref.pathname === su.pathname && ref.search === su.search);
+      } catch (e) {}
+      if (same && history.length > 1) {
+        history.back();
+        // 뒤로 가기가 먹히지 않으면 예전 방식으로
+        setTimeout(() => { if (!document.hidden && location.pathname.indexOf('/reader/') === 0) goBackToList(); }, 900);
+      } else goBackToList();
     });
   }
   window.addEventListener('pageshow', e => { if (e.persisted) dismissClean(); });
@@ -7574,10 +7621,11 @@
     function fxViewport() {
       const v = viewBox();
       const sig = v.w + '|' + v.h + '|' + v.t;
+      if (sig === last) return;
       root.style.setProperty('--hk-vw', v.w + 'px');
       root.style.setProperty('--hk-vh', v.h + 'px');
       root.style.setProperty('--hk-vt', v.t + 'px');
-      if (sig !== last && last) {
+      if (last) {
         last = sig;
         // 보이는 영역이 바뀌면 지금 페이지 그림도 새 영역 가운데에 다시 맞춘다
         try { if (typeof refitShown === 'function') refitShown(); } catch (e) {}
