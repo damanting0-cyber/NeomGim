@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NeomGim
 // @namespace    neomgim
-// @version      1.38.0
+// @version      1.39.0
 // @description  이제 편하게 넘김.
 // @match        https://hitomi.la/*
 // @run-at       document-start
@@ -24,7 +24,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.38.0';
+  const VERSION = '1.39.0';
   const LANG = 'korean';
   const KOREAN_LINK = `/index-${LANG}.html`;
   const TOP_W = 760;
@@ -1549,6 +1549,13 @@
     html.hk-turning #comicImages, html.hk-turning #comicImages img,
     html.hk-turning #image-container, html.hk-turning #image-container img { visibility: hidden !important; }
     html.hk-zanim #mobileImages img { transition: transform .3s cubic-bezier(.22, 1, .36, 1) !important; }
+    /* 아래로 끌어 닫는 동안: 페이지(원래 그림과 넘김 레이어)를 통째로 옮기고 줄인다 */
+    html.hk-dismiss #mobileImages, html.hk-dismiss .hk-wrap {
+      transform: translate(var(--hk-ddx, 0px), var(--hk-ddy, 0px)) scale(var(--hk-dds, 1)) !important;
+      transform-origin: 50% 50% !important; opacity: var(--hk-ddo, 1) !important;
+    }
+    html.hk-dismiss #mobileImages { z-index: 2147483600 !important; }
+    html.hk-dismiss #hk-cover, html.hk-dismiss .hk-zoom { display: none !important; }
 
     /* 아직 받지 못한 페이지: 같은 크기의 자리표시 직사각형이 먼저 넘어오고, 이미지가 오면 그 위에 덮인다 */
     .hk-ph { position: absolute; overflow: hidden; background: #1b1b1f; }
@@ -1843,7 +1850,29 @@
   let loadedPages = 1;
   let scrollTarget = null;
 
+  function saveSnap() {
+    if (IS_READER || IS_WORK_PAGE) return;
+    try {
+      const vh = window.innerHeight, vw = window.innerWidth, cards = [];
+      document.querySelectorAll('.hk-card-host').forEach(h => {
+        if (cards.length >= 16) return;
+        const r = h.getBoundingClientRect();
+        if (!r.width || r.bottom < 0 || r.top > vh) return;
+        const sh = h.shadowRoot;
+        const im = sh && sh.querySelector('.thumb img');
+        const ti = sh && sh.querySelector('.title a');
+        const dl = sh && sh.querySelector('.dline');
+        const c = sh && sh.querySelector('.card');
+        cards.push({ id: h.dataset.hkId, x: r.left, y: r.top, w: r.width, h: r.height,
+          src: im ? (im.currentSrc || im.src || '') : '', t: ti ? ti.textContent : '', d: dl ? dl.textContent : '',
+          v: !!(c && c.classList.contains('viewed')) });
+      });
+      sessionStorage.setItem('hk_snap', JSON.stringify({ url: location.href, vw, vh, cards, t: Date.now() }));
+    } catch (e) {}
+  }
+
   function saveScroll() {
+    saveSnap();
     try {
       sessionStorage.setItem(SCROLL_KEY, String(window.scrollY));
       sessionStorage.setItem(SCROLL_KEY + ':p', String(loadedPages));
@@ -7150,6 +7179,161 @@
       (n.tagName === 'A' && n.getAttribute('href'))));
   const isImagePath = path => path.some(n => n && (n.tagName === 'IMG' || n.id === 'comicImages' || n.id === 'mobileImages'));
 
+  // ----- 아래로 끌어 닫기 (iOS 사진 앱처럼) -----
+  // 끄는 동안 페이지가 손가락을 따라 작아지고, 뒤에는 작품을 열기 직전 목록 화면(기록해 둔 카드들)이 보인다.
+  // 충분히 내리거나 빠르게 튕기면 그 카드 자리로 줄어들며 목록으로 돌아간다.
+  let dis = null;
+  function readSnap() {
+    try {
+      const v = JSON.parse(sessionStorage.getItem('hk_snap') || 'null');
+      if (v && v.cards && Date.now() - v.t < 6 * 3600 * 1000) return v;
+    } catch (e) {}
+    return null;
+  }
+  function buildBack(snap) {
+    const b = document.createElement('div');
+    b.id = 'hk-back';
+    b.style.cssText = 'position:fixed!important;left:0!important;top:0!important;right:0!important;bottom:0!important;' +
+      'z-index:2147483590!important;background:#111111!important;overflow:hidden!important;pointer-events:none!important;' +
+      'transform-origin:50% 50%;will-change:transform;';
+    const vw = window.innerWidth, vh = window.innerHeight;
+    if (snap && Math.abs(snap.vw - vw) < 4) {
+      const dy = Math.max(0, (vh - snap.vh) / 2) * 0;
+      snap.cards.forEach(c => {
+        const d = document.createElement('div');
+        d.style.cssText = `position:absolute;left:${c.x}px;top:${c.y + dy}px;width:${c.w}px;height:${c.h}px;` +
+          'border-radius:18px;overflow:hidden;background:#1e1e22;border:1px solid rgba(255,255,255,.1);box-sizing:border-box;';
+        if (c.src) {
+          const im = document.createElement('img');
+          im.src = c.src;
+          im.alt = '';
+          im.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%;object-fit:cover;' +
+            (settings.priv ? 'filter:blur(16px) saturate(.6);' : '');
+          d.appendChild(im);
+        }
+        const info = document.createElement('div');
+        info.style.cssText = 'position:absolute;left:0;right:0;bottom:0;padding:10px 12px 11px;' +
+          (c.v ? 'background:#c9d6ee;' : 'background:#d9dce3;') +
+          'font:600 13px/1.35 -apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif;color:#000;';
+        const t = document.createElement('div');
+        t.textContent = c.t || '';
+        t.style.cssText = 'white-space:nowrap;overflow:hidden;';
+        const dd = document.createElement('div');
+        dd.textContent = c.d || '';
+        dd.style.cssText = 'font-size:10.5px;font-weight:400;color:rgba(0,0,0,.6);margin-top:2px;white-space:nowrap;';
+        info.append(t);
+        if (c.d) info.append(dd);
+        d.appendChild(info);
+        b.appendChild(d);
+      });
+    }
+    const dim = document.createElement('div');
+    dim.className = 'hk-back-dim';
+    dim.style.cssText = 'position:absolute;left:0;top:0;right:0;bottom:0;background:#000;opacity:.6;';
+    b.appendChild(dim);
+    return b;
+  }
+  function dismissVars(x, y, sc, p) {
+    const r = document.documentElement.style;
+    r.setProperty('--hk-ddx', x.toFixed(1) + 'px');
+    r.setProperty('--hk-ddy', y.toFixed(1) + 'px');
+    r.setProperty('--hk-dds', sc.toFixed(4));
+    if (dis && dis.back) {
+      dis.back.style.transform = 'scale(' + (0.94 + 0.06 * p).toFixed(4) + ')';
+      const dm = dis.back.querySelector('.hk-back-dim');
+      if (dm) dm.style.opacity = (0.6 * (1 - p)).toFixed(3);
+    }
+    try { if (host) host.style.setProperty('opacity', String(Math.max(0, 1 - p * 2.2)), 'important'); } catch (e) {}
+    if (dis) { dis.x = x; dis.y = y; dis.s = sc; dis.p = p; }
+  }
+  function dismissBegin() {
+    if (dis) dismissClean();
+    const snap = readSnap();
+    const back = buildBack(snap);
+    document.documentElement.appendChild(back);
+    dis = { back, snap, x: 0, y: 0, s: 1, p: 0, raf: 0 };
+    document.documentElement.classList.add('hk-dismiss');
+    dismissVars(0, 0, 1, 0);
+  }
+  function dismissMove(dx, dy) {
+    if (!dis) return;
+    const H = window.innerHeight || 700;
+    const y = dy > 0 ? dy : dy * 0.25;
+    const p = Math.max(0, Math.min(1, y / (H * 0.55)));
+    dismissVars(dx * 0.7, y, 1 - p * 0.42, p);
+  }
+  function tweenDismiss(to, dur, ease, done) {
+    if (!dis) return;
+    cancelAnimationFrame(dis.raf);
+    const from = { x: dis.x, y: dis.y, s: dis.s, p: dis.p };
+    const t0 = performance.now();
+    const step = now => {
+      if (!dis) return;
+      const k = Math.min(1, (now - t0) / dur), e = ease(k);
+      dismissVars(from.x + (to.x - from.x) * e, from.y + (to.y - from.y) * e, from.s + (to.s - from.s) * e, from.p + (to.p - from.p) * e);
+      if (to.fade != null) {
+        const o = 1 - Math.max(0, (k - to.fade) / (1 - to.fade));
+        document.documentElement.style.setProperty('--hk-ddo', o.toFixed(3));
+      }
+      if (k < 1) dis.raf = requestAnimationFrame(step);
+      else if (done) done();
+    };
+    dis.raf = requestAnimationFrame(step);
+  }
+  const easeOut = k => 1 - Math.pow(1 - k, 3);
+  const springOut = k => 1 - Math.exp(-6.5 * k) * Math.cos(k * 4.2);
+  function dismissClean() {
+    if (!dis) return;
+    cancelAnimationFrame(dis.raf);
+    try { dis.back.remove(); } catch (e) {}
+    dis = null;
+    const r = document.documentElement;
+    r.classList.remove('hk-dismiss');
+    ['--hk-ddx', '--hk-ddy', '--hk-dds', '--hk-ddo'].forEach(k => r.style.removeProperty(k));
+    try { if (host) host.style.removeProperty('opacity'); } catch (e) {}
+  }
+  function dismissCancel() {
+    if (!dis) return;
+    tweenDismiss({ x: 0, y: 0, s: 1, p: 0 }, 380, springOut, dismissClean);
+  }
+  function shownPageRect() {
+    const cands = [];
+    if (curLayer) { const im = curLayer.querySelector('img.hk-pg, .hk-ph'); if (im) cands.push(im); }
+    const nat = findReaderImg();
+    if (nat) cands.push(nat);
+    for (const n of cands) {
+      const r = n.getBoundingClientRect();
+      if (r.width > 20 && r.height > 20) return r;
+    }
+    return null;
+  }
+  function dismissEnd(dx, dy, vy) {
+    if (!dis) return;
+    const H = window.innerHeight || 700, W = window.innerWidth || 390;
+    if (!(dy > H * 0.14 || vy > 0.55)) { dismissCancel(); return; }
+    haptic();
+    // 지금 보이는 페이지 자리(변형 전)를 구해서, 목록의 그 카드 자리로 줄어들게 한다
+    const cur = shownPageRect();
+    const id = String(getCurrentId() || '');
+    const card = dis.snap && dis.snap.cards.find(c => String(c.id) === id);
+    let to;
+    if (cur && card) {
+      const O = { x: W / 2, y: H / 2 };
+      const bw = cur.width / dis.s, bh = cur.height / dis.s;
+      const bc = { x: O.x + (cur.left + cur.width / 2 - O.x - dis.x) / dis.s, y: O.y + (cur.top + cur.height / 2 - O.y - dis.y) / dis.s };
+      const s2 = Math.max(card.w / bw, card.h / bh);
+      to = { s: s2, x: card.x + card.w / 2 - O.x - s2 * (bc.x - O.x), y: card.y + card.h / 2 - O.y - s2 * (bc.y - O.y), p: 1, fade: 0.55 };
+      void bh;
+    } else {
+      to = { s: 0.3, x: dis.x, y: H * 0.6, p: 1, fade: 0.2 };
+    }
+    tweenDismiss(to, 340, easeOut, () => {
+      try { sessionStorage.setItem('hk_from_dismiss', '1'); } catch (e) {}
+      goBackToList();
+    });
+  }
+  window.addEventListener('pageshow', e => { if (e.persisted) dismissClean(); });
+
   function initReaderInput() {
     let wheelT = 0;
     window.addEventListener('pointerdown', e => {
@@ -7201,7 +7385,16 @@
         suppressClick = true;
         if (zoom > 1.01) drag.mode = 1;
         else if (Math.abs(dx) > Math.abs(dy) * 1.2 && !settings.priv) { drag.mode = 2; dragBegin(dx > 0 ? 1 : -1); }
+        else if (dy > 0 && dy > Math.abs(dx) * 1.1) { drag.mode = 4; dismissBegin(); }
         else { drag.mode = 3; return; }
+      }
+      if (drag.mode === 4) {
+        const now = performance.now();
+        drag.vy = (e.clientY - (drag.lastY == null ? drag.y0 : drag.lastY)) / Math.max(1, now - drag.lastT);
+        drag.lastY = e.clientY;
+        drag.lastT = now;
+        dismissMove(dx, dy);
+        return;
       }
       if (drag.mode === 1) {
         panX = drag.px0 + dx;
@@ -7245,13 +7438,20 @@
         else dragEnd(e.clientX - drag.x0, performance.now() - drag.lastT > 80 ? 0 : drag.v);
         press(0, -2);
       }
+      if (m === 4) {
+        const vy = performance.now() - drag.lastT > 90 ? 0 : (drag.vy || 0);
+        drag.lastY = null; drag.vy = 0;
+        if (cancel) dismissCancel();
+        else dismissEnd(e.clientX - drag.x0, e.clientY - drag.y0, vy);
+      }
     };
     window.addEventListener('pointerup', e => { if (!isOurUI(e)) e.stopPropagation(); release(e, false); }, { capture: true, passive: true });
     const dropPointers = () => {
-      if (!pts.size && drag.mode !== 2) return;
+      if (!pts.size && drag.mode !== 2 && drag.mode !== 4) return;
       pts.clear();
       pinch = null;
       if (drag.mode === 2) dragSnap(drag.dx);
+      if (drag.mode === 4) dismissCancel();
       drag.id = null;
       drag.mode = 0;
       settleZoom();
