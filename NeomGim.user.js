@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NeomGim
 // @namespace    neomgim
-// @version      1.42.0
+// @version      1.43.0
 // @description  이제 편하게 넘김.
 // @match        https://hitomi.la/*
 // @run-at       document-start
@@ -24,7 +24,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.42.0';
+  const VERSION = '1.43.0';
   const LANG = 'korean';
   const KOREAN_LINK = `/index-${LANG}.html`;
   const TOP_W = 760;
@@ -1721,6 +1721,22 @@
       return;
     }
     leaveTo(url);
+  }
+
+  // 이어 보기로 옮겨 갈 때: 다음 화는 첫 페이지, 이전 화는 마지막 페이지로 연다
+  let linkGoing = false;
+  function goLinked(id, dir) {
+    if (linkGoing) return;
+    linkGoing = true;
+    if (dir > 0 || !settings.reader) { goTo(id); return; }
+    let done = false;
+    const open = n => {
+      if (done) return;
+      done = true;
+      leaveTo('/reader/' + id + '.html' + (n > 1 ? '#' + n : ''));
+    };
+    setTimeout(() => open(0), 2500);
+    fetchGalleryFiles(String(id)).then(files => open(files && files.length ? files.length : 0)).catch(() => open(0));
   }
 
   function cardWorkId(card) {
@@ -5437,7 +5453,7 @@
         setLink(id, linkDir, v);
         haptic();
         setPanel(null, true);
-        goTo(v);
+        goLinked(v, linkDir);
       };
       inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
       r.append(inp, btn('열기', 'primary', go));
@@ -5464,8 +5480,8 @@
       row.append(btn('새로고침', 'sm', () => { pvSig = ''; pvPaint(); }));
       {
         const L = linkOf(getCurrentId()) || {};
-        row.append(btn(L.p ? '◀ 이전 화' : '이전 화 연결', 'sm', () => { if (L.p) { setPanel(null, true); goTo(L.p); } else window.__hkAskLink(-1); }));
-        row.append(btn(L.n ? '다음 화 ▶' : '다음 화 연결', 'sm', () => { if (L.n) { setPanel(null, true); goTo(L.n); } else window.__hkAskLink(1); }));
+        row.append(btn(L.p ? '◀ 이전 화' : '이전 화 연결', 'sm', () => { if (L.p) { setPanel(null, true); goLinked(L.p, -1); } else window.__hkAskLink(-1); }));
+        row.append(btn(L.n ? '다음 화 ▶' : '다음 화 연결', 'sm', () => { if (L.n) { setPanel(null, true); goLinked(L.n, 1); } else window.__hkAskLink(1); }));
       }
       panel.append(head, grid, row);
 
@@ -7030,7 +7046,7 @@
     const to = L && (dir > 0 ? L.n : L.p);
     if (to) {
       haptic();
-      goTo(to);
+      goLinked(to, dir);
       return;
     }
     if (window.__hkAskLink) window.__hkAskLink(dir);
