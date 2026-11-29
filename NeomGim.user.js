@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NeomGim
 // @namespace    neomgim
-// @version      1.40.0
+// @version      1.41.0
 // @description  이제 편하게 넘김.
 // @match        https://hitomi.la/*
 // @run-at       document-start
@@ -24,7 +24,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.40.0';
+  const VERSION = '1.41.0';
   const LANG = 'korean';
   const KOREAN_LINK = `/index-${LANG}.html`;
   const TOP_W = 760;
@@ -118,6 +118,7 @@
     block: 'hk_block',
     thumbOrd: 'hk_thumb_ord',
     dateOrd: 'hk_date_ord',
+    links: 'hk_links',
   };
 
   // 진단 로그는 없앴다 (기록하지 않음)
@@ -471,6 +472,25 @@
   }
 
   let saved = store.get(KEY.saved, []);
+  // 이어 보기: { 품번: { n: 다음 화 품번, p: 이전 화 품번 } }
+  let links = store.get(KEY.links, {}) || {};
+  function linkOf(id) { return links[String(id)] || null; }
+  function setLink(id, dir, to) {
+    id = String(id); to = to ? String(to) : '';
+    links = store.get(KEY.links, {}) || {};
+    const a = links[id] || {};
+    const k = dir > 0 ? 'n' : 'p', back = dir > 0 ? 'p' : 'n';
+    if (a[k] && links[a[k]] && links[a[k]][back] === id) delete links[a[k]][back];
+    if (to) {
+      a[k] = to;
+      const b = links[to] || {};
+      b[back] = id;
+      links[to] = b;
+    } else delete a[k];
+    links[id] = a;
+    Object.keys(links).forEach(x => { if (!links[x] || !Object.keys(links[x]).length) delete links[x]; });
+    store.set(KEY.links, links);
+  }
   const saveList = () => store.set(KEY.saved, saved);
 
   let watched = store.get(KEY.watched, []);
@@ -2327,6 +2347,7 @@
     const before = JSON.stringify([saved, watched]);
     saved = store.get(KEY.saved, []);
     watched = store.get(KEY.watched, []);
+    links = store.get(KEY.links, {}) || {};
     try { refreshCardStars(); } catch (e) {}
     const b = store.get(KEY.block, null) || {};
     blocks.works = Array.isArray(b.works) ? b.works : [];
@@ -5348,6 +5369,52 @@
       return true;
     }
 
+    let linkDir = 1;
+    window.__hkAskLink = dir => {
+      linkDir = dir > 0 ? 1 : -1;
+      if (panelMode === 'link') { renderLink(); return; }
+      setPanel('link');
+    };
+    function renderLink() {
+      panel.textContent = '';
+      const id = getCurrentId();
+      const L = linkOf(id) || {};
+      const cur = linkDir > 0 ? L.n : L.p;
+      panel.appendChild(el('div', 'lbl', linkDir > 0 ? '다음 화 이어 보기' : '이전 화 이어 보기'));
+      panel.appendChild(el('div', 'hint', (linkDir > 0 ? '마지막 페이지예요. 다음 화' : '첫 페이지예요. 이전 화') +
+        ' 품번을 적으면 지금 열고, 다음부터는 여기서 넘기면 바로 이어져요.'));
+      const r = el('div', 'row');
+      r.style.marginTop = '10px';
+      const inp = el('input', 'field');
+      inp.type = 'text';
+      inp.inputMode = 'numeric';
+      inp.pattern = '[0-9]*';
+      inp.placeholder = '품번 (숫자)';
+      inp.autocomplete = 'off';
+      if (cur) inp.value = cur;
+      const go = () => {
+        const v = String(inp.value || '').replace(/[^0-9]/g, '');
+        if (!v) { toast('품번을 숫자로 적어 주세요'); return; }
+        if (v === String(id)) { toast('지금 작품과 같은 품번이에요'); return; }
+        setLink(id, linkDir, v);
+        haptic();
+        setPanel(null, true);
+        goTo(v);
+      };
+      inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
+      r.append(inp, btn('열기', 'primary', go));
+      panel.appendChild(r);
+      // 다른 방향 · 끊기
+      const r2 = el('div', 'row');
+      r2.style.marginTop = '8px';
+      const other = linkDir > 0 ? L.p : L.n;
+      r2.append(btn(linkDir > 0 ? '이전 화 설정' : '다음 화 설정', 'sm', () => { linkDir = -linkDir; renderLink(); }));
+      if (cur) r2.append(btn('연결 끊기', 'sm', () => { setLink(id, linkDir, ''); toast('연결을 끊었어요'); renderLink(); }));
+      panel.appendChild(r2);
+      if (other) panel.appendChild(el('div', 'hint', (linkDir > 0 ? '이전 화: ' : '다음 화: ') + other));
+      setTimeout(() => { try { inp.focus({ preventScroll: true }); } catch (e) {} }, 60);
+    }
+
     function renderPreview() {
       panel.textContent = '';
       const head = el('div', 'lbl');
@@ -5357,6 +5424,11 @@
       const row = el('div', 'row');
       row.style.marginTop = '10px';
       row.append(btn('새로고침', 'sm', () => { pvSig = ''; pvPaint(); }));
+      {
+        const L = linkOf(getCurrentId()) || {};
+        row.append(btn(L.p ? '◀ 이전 화' : '이전 화 연결', 'sm', () => { if (L.p) { setPanel(null, true); goTo(L.p); } else window.__hkAskLink(-1); }));
+        row.append(btn(L.n ? '다음 화 ▶' : '다음 화 연결', 'sm', () => { if (L.n) { setPanel(null, true); goTo(L.n); } else window.__hkAskLink(1); }));
+      }
       panel.append(head, grid, row);
 
       pvSig = '';
@@ -5400,7 +5472,7 @@
 
     const btnFor = {
       search: '#searchBtn', hist: '#histBtn', set: '#setBtn',
-      info: '#infoBtn', sort: '#filt', bm: '#pstars', preview: '#pg', home: '#homeBtn', help: '#setBtn', block: '#setBtn'
+      info: '#infoBtn', sort: '#filt', bm: '#pstars', preview: '#pg', home: '#homeBtn', help: '#setBtn', block: '#setBtn', link: '#pg'
     };
     // ⋯ 상세정보: 팝업을 작품 카드 안에 붙여서, 스크롤해도 카드와 한 몸처럼 움직이게 한다
     let metaCard = null, meta = null;
@@ -5682,7 +5754,7 @@
     const RENDERERS = {
       search: renderSearch, hist: renderHist, set: renderSettings,
       info: renderInfo, sort: renderSort, bm: renderBm,
-      preview: renderPreview, home: renderHomeChoice, help: renderHelp, block: renderBlockList
+      preview: renderPreview, home: renderHomeChoice, help: renderHelp, block: renderBlockList, link: renderLink
     };
 
     function setPanel(mode, closeOnly) {
@@ -6912,6 +6984,20 @@
   const rubberX = dx => dx / (1 + Math.abs(dx) / (window.innerWidth * 0.3)) * 0.45;
 
   // 첫 장·마지막 장에서 더 넘기려 하면 살짝 밀렸다 돌아오기만 한다
+  // 이어 보기: 끝에서 더 넘기면 연결된 다음 화(처음에서 앞으로 넘기면 이전 화)로 간다. 연결이 없으면 품번을 묻는다
+  function edgeNext(dir) {
+    const id = getCurrentId();
+    if (!id) return;
+    const L = linkOf(id);
+    const to = L && (dir > 0 ? L.n : L.p);
+    if (to) {
+      haptic();
+      goTo(to);
+      return;
+    }
+    if (window.__hkAskLink) window.__hkAskLink(dir);
+  }
+
   function edgeBounce(dir) {
     if (zoom > 1.01) return;
     const side = TURN_FLIP ? -dir : dir;
@@ -6939,7 +7025,7 @@
     busyFor(TURN_DUR + 120);
     dropEntryZoom();
     if (zoom > 1.01) resetZoom();
-    if (next < 1 || (total && next > total)) { edgeBounce(dir); return; }
+    if (next < 1 || (total && next > total)) { edgeBounce(dir); edgeNext(dir); return; }
 
     const gid = getCurrentId();
     const files = readerFiles(gid);
@@ -7180,7 +7266,11 @@
 
   function dragEnd(dx, v) {
     const W = window.innerWidth, d = drag.dir;
-    if (drag.edge) { dragSnap(); press(0, -4); return; }
+    if (drag.edge) {
+      dragSnap(); press(0, -4);
+      if (dx * d > W * DRAG_CUT || (v * d > 0.2 && dx * d > 4)) edgeNext(d);
+      return;
+    }
     const progress = dx * d;
     const flick = v * d > 0.2 && progress > 4;
     const want = progress > W * DRAG_CUT || flick;
