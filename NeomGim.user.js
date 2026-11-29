@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NeomGim
 // @namespace    neomgim
-// @version      1.43.0
+// @version      1.44.0
 // @description  이제 편하게 넘김.
 // @match        https://hitomi.la/*
 // @run-at       document-start
@@ -24,7 +24,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.43.0';
+  const VERSION = '1.44.0';
   const LANG = 'korean';
   const KOREAN_LINK = `/index-${LANG}.html`;
   const TOP_W = 760;
@@ -5424,6 +5424,7 @@
     }
 
     let linkDir = 1;
+    window.__hkToast = toast;
     window.__hkAskLink = dir => {
       linkDir = dir > 0 ? 1 : -1;
       if (panelMode === 'link') { renderLink(); return; }
@@ -7046,7 +7047,11 @@
     const to = L && (dir > 0 ? L.n : L.p);
     if (to) {
       haptic();
-      goLinked(to, dir);
+      // 실수로 넘어가지 않게 한 번 더 확인한다
+      if (window.__hkToast) {
+        window.__hkToast((dir > 0 ? '다음 화' : '이전 화') + ' (' + to + ') 로 넘어갈까요?',
+          { label: '이동', fn: () => goLinked(to, dir) });
+      } else goLinked(to, dir);
       return;
     }
     if (window.__hkAskLink) window.__hkAskLink(dir);
