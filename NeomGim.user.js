@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NeomGim
 // @namespace    neomgim
-// @version      1.48.0
+// @version      1.49.0
 // @description  이제 편하게 넘김.
 // @match        https://hitomi.la/*
 // @run-at       document-start
@@ -24,7 +24,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.48.0';
+  const VERSION = '1.49.0';
   const LANG = 'korean';
   const KOREAN_LINK = `/index-${LANG}.html`;
   const TOP_W = 760;
@@ -437,7 +437,7 @@
         if (!snap || snap.url !== location.href) return;
         backCover = buildBack(snap);
         const dm = backCover.querySelector('.hk-back-dim');
-        if (dm) dm.remove();
+        if (dm) dm.style.opacity = fromDis ? '0.72' : '0';
         backCover.style.setProperty('z-index', '2147483640', 'important');
         backCover.style.setProperty('transition', 'opacity .18s ease', 'important');
         document.documentElement.appendChild(backCover);
@@ -491,8 +491,15 @@
     clearTimeout(backWaitT);
     backCover = null;
     if (alignToSnap()) { try { guardScroll(window.scrollY); } catch (e) {} }
-    b.style.setProperty('opacity', '0', 'important');
-    setTimeout(() => { try { b.remove(); } catch (e) {} }, 220);
+    // 어둠을 먼저 걷고(덮개 그림이 밝아짐) 그다음 덮개를 치운다
+    const dm = b.querySelector('.hk-back-dim');
+    const dimOn = dm && +dm.style.opacity > 0;
+    if (dimOn) dm.style.transition = 'opacity .22s ease';
+    if (dimOn) dm.style.opacity = '0';
+    setTimeout(() => {
+      b.style.setProperty('opacity', '0', 'important');
+      setTimeout(() => { try { b.remove(); } catch (e) {} }, 220);
+    }, dimOn ? 200 : 0);
   }
 
   // 사파리 · 크롬은 unload 처리기가 있는 페이지를 '뒤로 가기 보관(bfcache)'에서 뺀다.
@@ -7671,7 +7678,11 @@
       const dm = dis.back.querySelector('.hk-back-dim');
       if (dm) dm.style.opacity = (0.6 * (1 - p)).toFixed(3);
     }
-    try { if (host) host.style.setProperty('opacity', String(Math.max(0, 1 - p * 2.2)), 'important'); } catch (e) {}
+    // 하단 버튼은 그대로 둔다. 위쪽 1/N 알약만 옅어진다
+    try {
+      const tl = host && host.shadowRoot && host.shadowRoot.getElementById('tl');
+      if (tl) tl.style.opacity = String(Math.max(0, 1 - p * 2.2));
+    } catch (e) {}
     if (dis) { dis.x = x; dis.y = y; dis.s = sc; dis.p = p; }
   }
   function dismissBegin() {
@@ -7718,7 +7729,10 @@
     const r = document.documentElement;
     r.classList.remove('hk-dismiss');
     ['--hk-ddx', '--hk-ddy', '--hk-dds', '--hk-ddo'].forEach(k => r.style.removeProperty(k));
-    try { if (host) host.style.removeProperty('opacity'); } catch (e) {}
+    try {
+      const tl = host && host.shadowRoot && host.shadowRoot.getElementById('tl');
+      if (tl) tl.style.opacity = '';
+    } catch (e) {}
   }
   function dismissCancel() {
     if (!dis) return;
@@ -7755,8 +7769,21 @@
     } else {
       to = { s: 0.3, x: dis.x, y: H * 0.6, p: 1, fade: 0.2 };
     }
+    // 마지막에 뒤 화면을 어둡게 해서, 페이지가 바뀌는 순간의 검은 틈이 드러나지 않게 한다
+    const dimTo = () => {
+      const dm = dis && dis.back && dis.back.querySelector('.hk-back-dim');
+      if (!dm || !dm.animate) return;
+      dm.animate([{ opacity: 0 }, { opacity: 0.72 }], { duration: 160, easing: 'ease-out', fill: 'forwards' });
+    };
+    setTimeout(dimTo, 230);
     tweenDismiss(to, 340, easeOut, () => {
       try { sessionStorage.setItem('hk_from_dismiss', '1'); } catch (e) {}
+      // 하단 버튼을 목록 화면 모양으로 바꿔 두고, 다음 화면이 그 모양 그대로 이어받게 적어 둔다
+      const toUrl = (dis && dis.snap && dis.snap.url) || (() => { try { return sessionStorage.getItem('hk_from'); } catch (e) { return null; } })();
+      if (toUrl) {
+        try { saveBarState(false, 320); } catch (e) {}
+        try { if (window.__hkMorphTo) window.__hkMorphTo(toUrl, 320); } catch (e) {}
+      }
       let ref = null;
       try { ref = document.referrer ? new URL(document.referrer) : null; } catch (e) {}
       const snapUrl = dis && dis.snap ? dis.snap.url : '';
