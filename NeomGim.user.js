@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NeomGim
 // @namespace    neomgim
-// @version      1.47.0
+// @version      1.48.0
 // @description  이제 편하게 넘김.
 // @match        https://hitomi.la/*
 // @run-at       document-start
@@ -24,7 +24,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.47.0';
+  const VERSION = '1.48.0';
   const LANG = 'korean';
   const KOREAN_LINK = `/index-${LANG}.html`;
   const TOP_W = 760;
@@ -441,7 +441,7 @@
         backCover.style.setProperty('z-index', '2147483640', 'important');
         backCover.style.setProperty('transition', 'opacity .18s ease', 'important');
         document.documentElement.appendChild(backCover);
-        setTimeout(dropBackCover, 6000);
+        setTimeout(() => dropBackCover(true), 6000);
       } catch (e) {}
     });
   }
@@ -461,9 +461,34 @@
     } catch (e) {}
     return false;
   }
-  function dropBackCover() {
+  // 화면에 보이는 카드의 섬네일이 다 그려졌는지 (덜 그려진 채로 덮개를 걷으면 회색 자리표시가 번쩍인다)
+  function visibleThumbsReady() {
+    const vh = window.innerHeight;
+    const hs = Array.from(document.querySelectorAll('.hk-card-host')).filter(h => {
+      const r = h.getBoundingClientRect();
+      return r.height && r.bottom > 0 && r.top < vh;
+    });
+    if (!hs.length) return false;
+    return hs.every(h => {
+      const im = h.shadowRoot && h.shadowRoot.querySelector('.thumb img');
+      const card = h.shadowRoot && h.shadowRoot.querySelector('.card');
+      return im && im.complete && im.naturalWidth > 0 && card && card.classList.contains('hk-on');
+    });
+  }
+  let backWaitT = 0, backWaitAt = 0;
+  function dropBackCover(force) {
     const b = backCover;
     if (!b) return;
+    if (!backWaitAt) backWaitAt = performance.now();
+    if (!force && performance.now() - backWaitAt < 3500) {
+      alignToSnap();
+      if (!visibleThumbsReady()) {
+        clearTimeout(backWaitT);
+        backWaitT = setTimeout(() => dropBackCover(false), 90);
+        return;
+      }
+    }
+    clearTimeout(backWaitT);
     backCover = null;
     if (alignToSnap()) { try { guardScroll(window.scrollY); } catch (e) {} }
     b.style.setProperty('opacity', '0', 'important');
@@ -806,6 +831,7 @@
       visibility: hidden;
     }
     .card.hk-on { visibility: visible; animation: hkCardIn .5s ease backwards; }
+    :host(.hk-quick) .card.hk-on { animation: none; }
     @keyframes hkCardIn { from { opacity: 0; } to { opacity: 1; } }
     .thumb { position: absolute; top: 0; right: 0; bottom: 0; left: 0; display: block; cursor: pointer; }
     .pvo { display: none; position: absolute; top: 0; right: 0; bottom: 0; left: 0; pointer-events: none;
@@ -2213,7 +2239,7 @@
 
   function buildCardHost(media, readerUrl, title, id, seenIds, meta) {
     const cardHost = document.createElement('div');
-    cardHost.className = 'hk-card-host' + (settings.priv ? ' hk-pv' : '');
+    cardHost.className = 'hk-card-host' + (settings.priv ? ' hk-pv' : '') + (backCover ? ' hk-quick' : '');
     cardHost.style.cssText = 'display:block;';
     const sh = cardHost.attachShadow({ mode: 'open' });
     if (cardSheet) sh.adoptedStyleSheets = [cardSheet];
