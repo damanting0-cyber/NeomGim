@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NeomGim
 // @namespace    neomgim
-// @version      1.41.0
+// @version      1.42.0
 // @description  이제 편하게 넘김.
 // @match        https://hitomi.la/*
 // @run-at       document-start
@@ -24,7 +24,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.41.0';
+  const VERSION = '1.42.0';
   const LANG = 'korean';
   const KOREAN_LINK = `/index-${LANG}.html`;
   const TOP_W = 760;
@@ -423,7 +423,12 @@
   if (!IS_READER) {
     let fromDis = false;
     try { fromDis = sessionStorage.getItem('hk_from_dismiss') === '1'; sessionStorage.removeItem('hk_from_dismiss'); } catch (e) {}
-    if (fromDis) onRoot(() => {
+    let backNav = false;
+    try {
+      const nav = performance.getEntriesByType('navigation')[0];
+      backNav = !!(nav && nav.type === 'back_forward') || sessionStorage.getItem('hk_home') === '1';
+    } catch (e) {}
+    if (fromDis || backNav) onRoot(() => {
       try {
         const snap = readSnap();
         if (!snap || snap.url !== location.href) return;
@@ -433,7 +438,7 @@
         backCover.style.setProperty('z-index', '2147483640', 'important');
         backCover.style.setProperty('transition', 'opacity .18s ease', 'important');
         document.documentElement.appendChild(backCover);
-        setTimeout(dropBackCover, 3500);
+        setTimeout(dropBackCover, 6000);
       } catch (e) {}
     });
   }
@@ -444,6 +449,24 @@
     b.style.setProperty('opacity', '0', 'important');
     setTimeout(() => { try { b.remove(); } catch (e) {} }, 220);
   }
+
+  // 사파리 · 크롬은 unload 처리기가 있는 페이지를 '뒤로 가기 보관(bfcache)'에서 뺀다.
+  // 그러면 뒤로 갈 때마다 목록을 처음부터 다시 불러오게 되므로, 사이트가 거는 unload 처리기를 막는다.
+  if (!IS_READER) onRoot(() => {
+    try {
+      const sc = document.createElement('script');
+      sc.textContent = '(function(){try{var A=EventTarget.prototype.addEventListener;' +
+        'EventTarget.prototype.addEventListener=function(t){if((this===window||this===document.body)&&(t==="unload"))return;return A.apply(this,arguments)};' +
+        'try{Object.defineProperty(window,"onunload",{configurable:true,get:function(){return null},set:function(){}})}catch(e){}' +
+        '}catch(e){}})();';
+      (document.head || document.documentElement).appendChild(sc);
+      sc.remove();
+    } catch (e) {}
+  });
+  // 떠날 때 숨은 목록 프레임은 치운다 (남아 있으면 보관에서 빠질 수 있다)
+  window.addEventListener('pagehide', () => {
+    try { document.querySelectorAll('iframe[aria-hidden="true"]').forEach(f => { if (f.style.left === '-10000px') f.remove(); }); } catch (e) {}
+  });
 
   // 새로고침 직후 원래 히토미 화면이 잠깐 보이지 않도록, 스크립트가 시작되자마자 (모든 페이지에서) 화면을 가린다.
   // 첫 정리가 끝나면 걷히고, 혹시 문제가 생겨도 3초 뒤에는 저절로 걷힌다.
@@ -2682,10 +2705,25 @@
     kickInfinite();
   }
 
+  let keepT = [];
   function endRestore() {
+    const was = document.documentElement && document.documentElement.classList.contains('hk-restoring');
     try { document.documentElement.classList.remove('hk-restoring'); } catch (e) {}
+    if (was) guardScroll(window.scrollY);
     // 목록이 제자리를 찾고 카드가 그려질 시간을 조금 준 뒤 덮개를 걷는다
-    if (backCover) setTimeout(dropBackCover, 120);
+    if (backCover) setTimeout(dropBackCover, 160);
+  }
+  function guardScroll(goal) {
+    if (!(goal > 40)) return;
+    keepT.forEach(clearTimeout);
+    let touched = false;
+    const stop = () => { touched = true; };
+    ['touchstart', 'wheel', 'keydown', 'pointerdown'].forEach(t => window.addEventListener(t, stop, { once: true, passive: true, capture: true }));
+    keepT = [80, 250, 600, 1200, 2000].map(ms => setTimeout(() => {
+      if (touched) return;
+      const maxY = document.documentElement.scrollHeight - window.innerHeight;
+      if (Math.abs(window.scrollY - goal) > 30 && maxY >= goal - 5) window.scrollTo(0, goal);
+    }, ms));
   }
 
   function giveUpScroll() {
@@ -7961,6 +7999,7 @@
     emptyFinalT = setTimeout(() => checkEmptySearch(true), 25000);
     buildUI();
     requestAnimationFrame(() => requestAnimationFrame(endBoot));
+    if (backCover && scrollTarget == null) setTimeout(dropBackCover, 350);
     if (IS_READER) initReaderPreload();
     else initPreload();
     recordWatch(false);
