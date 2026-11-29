@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NeomGim
 // @namespace    neomgim
-// @version      1.44.0
+// @version      1.45.0
 // @description  이제 편하게 넘김.
 // @match        https://hitomi.la/*
 // @run-at       document-start
@@ -24,7 +24,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.44.0';
+  const VERSION = '1.45.0';
   const LANG = 'korean';
   const KOREAN_LINK = `/index-${LANG}.html`;
   const TOP_W = 760;
@@ -5467,7 +5467,92 @@
       if (cur) r2.append(btn('연결 끊기', 'sm', () => { setLink(id, linkDir, ''); toast('연결을 끊었어요'); renderLink(); }));
       panel.appendChild(r2);
       if (other) panel.appendChild(el('div', 'hint', (linkDir > 0 ? '이전 화: ' : '다음 화: ') + other));
-      setTimeout(() => { try { inp.focus({ preventScroll: true }); } catch (e) {} }, 60);
+      // 작가의 다른 작품에서 고르기 (제목만)
+      const pickHead = el('div', 'lbl', '작가 작품에서 고르기');
+      pickHead.style.marginTop = '14px';
+      const pick = el('div', 'slist');
+      pick.appendChild(el('div', 'muted', '작가 작품을 불러오는 중…'));
+      panel.append(pickHead, pick);
+      loadArtistPicks(id, pick, pickHead);
+    }
+
+    // 제목에서 화수 · 괄호 · 숫자를 빼서 같은 시리즈인지 비교한다
+    const normTitle = t => String(t || '').toLowerCase()
+      .replace(/[\[(（【<〈《][^\])）】>〉》]*[\])）】>〉》]/g, ' ')
+      .replace(/(第?\s*\d+\s*(화|話|편|篇|권|巻|부|部|장|章)?)|(전편|후편|상편|하편|前編|後編|上|下|完|end|최종화)/gi, ' ')
+      .replace(/[^0-9a-z가-힣ぁ-んァ-ヶ一-龥]+/gi, '');
+    const sharePrefix = (a, b) => { let i = 0; while (i < a.length && i < b.length && a[i] === b[i]) i++; return i; };
+    let pickSeq = 0;
+    async function loadArtistPicks(id, box, head) {
+      const my = ++pickSeq;
+      let info = null;
+      try { info = await fxLoadInfo(id); } catch (e) {}
+      if (my !== pickSeq || panelMode !== 'link') return;
+      const who = info && (info.artists.length ? { k: 'artist', n: info.artists[0] } : info.groups.length ? { k: 'group', n: info.groups[0] } : null);
+      if (!who) { box.textContent = ''; box.appendChild(el('div', 'muted', '작가 정보가 없어서 고를 수 없어요. 품번을 적어 주세요.')); return; }
+      head.textContent = (who.k === 'artist' ? '작가 ' : '그룹 ') + who.n + ' 의 작품에서 고르기';
+      const base = '/' + who.k + '/' + encodeURIComponent(who.n).replace(/%3A/gi, ':') + '-' + LANG + '.html';
+      const curN = normTitle(info.title);
+      const seen = new Set([String(id)]);
+      const items = [];
+      const addCards = cards => {
+        (cards || []).forEach(c => {
+          const links = Array.from(c.querySelectorAll('a[href]')).filter(a => ID_RE.test(a.getAttribute('href')));
+          if (!links.length) return;
+          const wid = links[0].getAttribute('href').match(ID_RE)[1];
+          if (seen.has(wid)) return;
+          seen.add(wid);
+          const tl = links.find(a => a.textContent.trim());
+          const title = tl ? tl.textContent.trim() : ('No. ' + wid);
+          const n = normTitle(title);
+          const sp = sharePrefix(curN, n);
+          const rec = curN.length >= 2 && n.length >= 2 && sp >= Math.min(6, Math.max(2, Math.floor(Math.min(curN.length, n.length) * 0.6)));
+          items.push({ id: wid, title, rec });
+        });
+      };
+      const paint = more => {
+        if (my !== pickSeq || panelMode !== 'link') return;
+        const h0 = panel.offsetHeight;
+        box.textContent = '';
+        if (!items.length) { box.appendChild(el('div', 'muted', '다른 작품을 찾지 못했어요.')); return; }
+        // 같은 시리즈로 보이는 것은 위에 '추천' 으로. 다음 화는 품번이 큰 순, 이전 화는 작은 순이 앞에 오게
+        const byDir = (a, b) => linkDir > 0 ? (+a.id - +b.id) : (+b.id - +a.id);
+        const rec = items.filter(x => x.rec).sort((a, b) => {
+          const ra = linkDir > 0 ? (+a.id > +id ? 0 : 1) : (+a.id < +id ? 0 : 1);
+          const rb = linkDir > 0 ? (+b.id > +id ? 0 : 1) : (+b.id < +id ? 0 : 1);
+          return ra - rb || byDir(a, b);
+        });
+        const rest = items.filter(x => !x.rec).sort((a, b) => +b.id - +a.id);
+        rec.concat(rest).forEach(x => {
+          const b = el('button', 'srow bwr');
+          b.type = 'button';
+          if (x.rec) b.appendChild(el('span', 'bwid', '추천'));
+          b.appendChild(el('span', 'bwt', x.title));
+          b.title = x.id;
+          b.addEventListener('click', () => {
+            setLink(id, linkDir, x.id);
+            haptic();
+            setPanel(null, true);
+            goLinked(x.id, linkDir);
+          });
+          box.appendChild(b);
+        });
+        if (more) box.appendChild(btn('더 불러오기', 'sm more', more));
+        growFrom(h0);
+      };
+      let page = 1;
+      const loadPage = async () => {
+        const url = base + (page > 1 ? '?page=' + page : '');
+        let cards = null;
+        try { cards = await fetchCards(url, 25); } catch (e) {}
+        if (my !== pickSeq) return;
+        const before = items.length;
+        addCards(cards);
+        const gotMore = cards && cards.length >= 20 && items.length > before;
+        page++;
+        paint(gotMore ? () => { box.querySelectorAll('.more').forEach(n => { n.disabled = true; n.textContent = '불러오는 중…'; }); loadPage(); } : null);
+      };
+      loadPage();
     }
 
     function renderPreview() {
