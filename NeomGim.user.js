@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NeomGim
 // @namespace    neomgim
-// @version      1.49.0
+// @version      1.50.0
 // @description  이제 편하게 넘김.
 // @match        https://hitomi.la/*
 // @run-at       document-start
@@ -24,7 +24,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.49.0';
+  const VERSION = '1.50.0';
   const LANG = 'korean';
   const KOREAN_LINK = `/index-${LANG}.html`;
   const TOP_W = 760;
@@ -576,7 +576,11 @@
   if (!blocks || typeof blocks !== 'object') blocks = {};
   if (!Array.isArray(blocks.works)) blocks.works = [];
   if (!Array.isArray(blocks.artists)) blocks.artists = [];
+  if (!Array.isArray(blocks.tags)) blocks.tags = [];
   const saveBlocks = () => store.set(KEY.block, blocks);
+  // 태그 이름 맞추기: 소문자, 밑줄 → 띄어쓰기 ('female:big_breasts' = 'female:big breasts')
+  const normTag = s => String(s || '').toLowerCase().replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
+  const blockCount = () => blocks.artists.length + blocks.works.length + blocks.tags.length;
 
   // 캐시 정리 순서: 넣은(갱신한) 순서대로 기억해 두고, 넘치면 가장 오래된 것부터 지운다.
   // (객체 키는 숫자 순으로 돌아서 '품번이 작은 것'부터 지워지던 문제를 막는다) 일지 · 기록에 있는 작품은 지우지 않는다.
@@ -2012,6 +2016,7 @@
 
   function saveScroll() {
     saveSnap();
+    savePageCache();
     try {
       sessionStorage.setItem(SCROLL_KEY, String(window.scrollY));
       sessionStorage.setItem(SCROLL_KEY + ':p', String(loadedPages));
@@ -2444,6 +2449,7 @@
     const b = store.get(KEY.block, null) || {};
     blocks.works = Array.isArray(b.works) ? b.works : [];
     blocks.artists = Array.isArray(b.artists) ? b.artists : [];
+    blocks.tags = Array.isArray(b.tags) ? b.tags : [];
     Object.assign(settings, store.get(KEY.settings, {}));
     refreshViewed();
     applyBlocks();
@@ -2461,9 +2467,10 @@
     const host = card.querySelector('.hk-card-host');
     const id = (host && host.dataset.hkId) || cardWorkId(card);
     if (id && blocks.works.some(w => w.id === id)) return true;
-    if (!blocks.artists.length) return false;
+    if (!blocks.artists.length && !blocks.tags.length) return false;
     const m = readCardMeta(card);
-    return m.artists.concat(m.groups).some(a => blocks.artists.indexOf(normArtName(a)) >= 0);
+    if (m.artists.concat(m.groups).some(a => blocks.artists.indexOf(normArtName(a)) >= 0)) return true;
+    return blocks.tags.length > 0 && m.tags.some(t => blocks.tags.indexOf(normTag(t)) >= 0);
   }
   function applyBlocks() {
     document.querySelectorAll('.gallery-content > div[data-hk-done]').forEach(card => {
@@ -2528,8 +2535,40 @@
     } catch (e) { return null; }
   }
 
+  // 이어 붙인 쪽들의 카드 원본을 기억해 둔다. 뒤로 돌아와 스크롤을 되살릴 때 다시 받지 않고 바로 쓴다
+  // (폰에서는 쪽마다 숨은 창으로 다시 받느라 오래 걸려서, 되살리기가 시간 안에 끝나지 못하고 맨 위에 머물렀다)
+  const PC_KEY = 'hk_pc:' + location.pathname + location.search;
+  const pageHtml = {};
+  let pcStore = null;
+  function cachedCards(url) {
+    try {
+      if (pcStore == null) pcStore = JSON.parse(sessionStorage.getItem(PC_KEY) || '{}') || {};
+      const arr = pcStore[url] || pageHtml[url];
+      if (!arr || !arr.length) return null;
+      const t = document.createElement('template');
+      t.innerHTML = arr.join('');
+      const list = Array.from(t.content.children).map(n => document.importNode(n, true));
+      return list.length ? list : null;
+    } catch (e) { return null; }
+  }
+  function savePageCache() {
+    try {
+      const keys = Object.keys(pageHtml).slice(-15);
+      const o = {};
+      keys.forEach(k => { o[k] = pageHtml[k]; });
+      sessionStorage.setItem(PC_KEY, JSON.stringify(o));
+    } catch (e) {}
+  }
   function fetchCards(url, expect) {
-    return fetchCardsFast(url).then(list => list || fetchCardsFrame(url, expect));
+    const c = cachedCards(url);
+    if (c) {
+      pageHtml[url] = c.map(n => n.outerHTML);
+      return Promise.resolve(c);
+    }
+    return fetchCardsFast(url).then(list => list || fetchCardsFrame(url, expect)).then(list => {
+      if (list && list.length) { try { pageHtml[url] = list.map(n => n.outerHTML); } catch (e) {} }
+      return list;
+    });
   }
 
   function fetchCardsFrame(url, expect) {
@@ -5281,7 +5320,8 @@
 
       panel.appendChild(el('div', 'lbl', '차단'));
       const kr = el('div', 'row');
-      kr.appendChild(btn('차단 목록 (' + (blocks.artists.length + blocks.works.length) + ')', '', () => setPanel('block')));
+      kr.appendChild(btn('차단 목록 (' + blockCount() + ')', '', () => setPanel('block')));
+      kr.appendChild(btn('태그 차단 (' + blocks.tags.length + ')', '', () => { blockFocusTags = true; setPanel('block'); }));
       panel.appendChild(kr);
 
       // 일지 내보내기 · 가져오기와 ? 를 한 줄에
@@ -5844,8 +5884,21 @@
       m.pop.style.width = w + 'px';
       const left = Math.max(12, Math.min(vw - w - 12, r.left + r.width / 2 - w / 2));
       m.pop.style.left = (left - r.left) + 'px';
-      m.pop.style.top = (r.height + 10) + 'px';
-      m.pop.style.transformOrigin = (r.left + r.width / 2 - left) + 'px 0';
+      // 위아래 남은 자리를 재서 넣을 곳을 고른다 (하단 버튼에 가리지 않게)
+      const wr = wrap.getBoundingClientRect();
+      const topLim = 12, botLim = (wr.height ? wr.top : window.innerHeight) - 10;
+      m.pop.style.maxHeight = '';
+      const h = m.pop.offsetHeight;
+      const below = botLim - (r.bottom + 10), above = (r.top - 10) - topLim;
+      const ox = (r.left + r.width / 2 - left) + 'px';
+      let up = false, maxH = 0;
+      if (h <= below) up = false;
+      else if (h <= above) up = true;
+      else { up = above > below; maxH = Math.max(120, Math.floor(up ? above : below)); }
+      if (maxH) { m.pop.style.maxHeight = maxH + 'px'; m.pop.style.overflowY = 'auto'; }
+      const hh = maxH ? Math.min(h, maxH) : h;
+      m.pop.style.top = (up ? -(hh + 10) : (r.height + 10)) + 'px';
+      m.pop.style.transformOrigin = ox + (up ? ' 100%' : ' 0');
     }
     // 카드와 그 아래 팝업이 다 보이려면 화면을 얼마나 움직여야 하는지 (하단 버튼에 가리지 않게)
     function metaScrollNeed(m) {
@@ -5899,6 +5952,8 @@
       pop.classList.add('open');
       placeMeta(meta);
       const mm = meta;
+      // 제목을 눌러 연 정보 팝업은 화면을 움직이지 않는다 (위치를 위·아래로 골라 띄운다)
+      if (kind !== 'block') { popOpen(pop, null); return; }
       const delta = metaScrollNeed(mm);
       if (Math.abs(delta) < 2) { popOpen(pop, null); return; }
       // 카드나 팝업이 다 보이지 않으면: 팝업은 숨겨 둔 채 화면을 부드럽게 옮기고, 멈춘 뒤에 띄운다
@@ -5954,6 +6009,23 @@
       (m.artists || []).forEach(a => mk('작가 차단', a, () => blockThing({ type: 'artist', name: a })));
       (m.groups || []).forEach(g => mk('그룹 차단', g, () => blockThing({ type: 'artist', name: g })));
       box.appendChild(list);
+      const tags = (m.tags || []).filter(t => blocks.tags.indexOf(normTag(t)) < 0);
+      if (tags.length) {
+        box.appendChild(el('div', 'lbl', '태그 차단'));
+        const tc = el('div', 'chips');
+        tags.forEach(t => {
+          const i = t.indexOf(':');
+          const ns = i > 0 ? t.slice(0, i) : '';
+          const name = i > 0 ? t.slice(i + 1) : t;
+          const ch = el('button', 'chip' + (ns === 'female' ? ' f' : ns === 'male' ? ' m' : ''),
+            (ns === 'female' ? '♀ ' : ns === 'male' ? '♂ ' : '') + name);
+          ch.type = 'button';
+          ch.title = '이 태그가 붙은 작품을 모두 숨겨요';
+          ch.addEventListener('click', e => { e.stopPropagation(); blockThing({ type: 'tag', name: t }); });
+          tc.appendChild(ch);
+        });
+        box.appendChild(tc);
+      }
       if (settings.blockOn === false) box.appendChild(el('div', 'hint', '지금은 설정의 Block 이 꺼져 있어서 차단해도 숨겨지지 않아요.'));
     }
 
@@ -5975,6 +6047,10 @@
       if (x.type === 'work') {
         if (!blocks.works.some(w => w.id === x.id)) blocks.works.push({ id: x.id, title: x.title || '' });
         undo = () => { blocks.works = blocks.works.filter(w => w.id !== x.id); };
+      } else if (x.type === 'tag') {
+        const n = normTag(x.name);
+        if (blocks.tags.indexOf(n) < 0) blocks.tags.push(n);
+        undo = () => { blocks.tags = blocks.tags.filter(a => a !== n); };
       } else {
         const n = normArtName(x.name);
         if (blocks.artists.indexOf(n) < 0) blocks.artists.push(n);
@@ -5982,7 +6058,7 @@
       }
       saveBlocks();
       hideBlockedAnimated();
-      toast(x.type === 'work' ? '작품을 차단했습니다' : x.name + ' 차단', { label: '되돌리기', fn: () => {
+      toast(x.type === 'work' ? '작품을 차단했습니다' : x.type === 'tag' ? '태그 ' + normTag(x.name) + ' 차단' : x.name + ' 차단', { label: '되돌리기', fn: () => {
         undo();
         saveBlocks();
         applyBlocks();
@@ -5991,10 +6067,70 @@
     }
 
     // 설정 > 차단 목록
+    let blockFocusTags = false;
     function renderBlockList() {
       panel.textContent = '';
       panel.appendChild(btn('← 설정', '', () => setPanel('set')));
       const unblock = fn => { fn(); saveBlocks(); applyBlocks(); mergeDuplicates(); growRender(renderBlockList); };
+
+      // 태그
+      const tagHead = el('div', 'lbl', '태그 (' + blocks.tags.length + ')');
+      panel.appendChild(tagHead);
+      const tr = el('div', 'row');
+      const tin = el('input', 'field');
+      tin.type = 'text';
+      tin.placeholder = '차단할 태그 (예: female:netorare)';
+      tin.autocomplete = 'off';
+      tin.spellcheck = false;
+      const sug = el('div', 'chips');
+      sug.style.marginTop = '6px';
+      const addTag = t => {
+        const n = normTag(t);
+        if (!n) return;
+        if (blocks.tags.indexOf(n) < 0) blocks.tags.push(n);
+        saveBlocks();
+        applyBlocks();
+        mergeDuplicates();
+        toast('태그 ' + n + ' 차단');
+        growRender(renderBlockList);
+      };
+      let tseq = 0;
+      tin.addEventListener('input', () => {
+        const w = tin.value.trim();
+        const my = ++tseq;
+        sug.textContent = '';
+        if (!w || !tagPath(w)) return;
+        tagSuggest(w).then(xs => {
+          if (my !== tseq) return;
+          sug.textContent = '';
+          xs.slice(0, 10).forEach(x => {
+            const full = (x.ty && x.ty !== 'tag' ? x.ty + ':' : '') + x.t;
+            if (x.ty && ['artist', 'group', 'series', 'character', 'language', 'type'].indexOf(x.ty) >= 0) return;
+            const b = el('button', 'chip' + (x.ty === 'female' ? ' f' : x.ty === 'male' ? ' m' : ''),
+              (x.ty === 'female' ? '♀ ' : x.ty === 'male' ? '♂ ' : '') + x.t);
+            b.type = 'button';
+            b.addEventListener('mousedown', e => e.preventDefault());
+            b.addEventListener('click', () => addTag(full));
+            sug.appendChild(b);
+          });
+        });
+      });
+      tin.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addTag(tin.value); } });
+      tr.append(tin, btn('추가', 'primary', () => addTag(tin.value)));
+      panel.append(tr, sug);
+      const tc = el('div', 'chips');
+      tc.style.marginTop = '8px';
+      blocks.tags.forEach(t => {
+        const ch = el('span', 'chip bad', t + '  ✕');
+        ch.title = '눌러서 차단 풀기';
+        ch.addEventListener('click', () => unblock(() => { blocks.tags = blocks.tags.filter(x => x !== t); }));
+        tc.appendChild(ch);
+      });
+      if (blocks.tags.length) panel.appendChild(tc);
+      if (blockFocusTags) {
+        blockFocusTags = false;
+        setTimeout(() => { try { tin.focus({ preventScroll: true }); } catch (e) {} }, 80);
+      }
 
       panel.appendChild(el('div', 'lbl', '작가 · 그룹 (' + blocks.artists.length + ')'));
       const c = el('div', 'chips');
@@ -6019,7 +6155,7 @@
         wl.appendChild(r);
       });
       panel.appendChild(wl);
-      panel.appendChild(el('div', 'hint', '항목을 누르면 차단이 풀려요. 홈에서 작품을 꾹 누르면 차단할 수 있어요.'));
+      panel.appendChild(el('div', 'hint', '항목을 누르면 차단이 풀려요. 홈에서 작품을 꾹 누르면 작품 · 작가 · 태그를 차단할 수 있어요.'));
     }
 
     function renderMeta(box) {
