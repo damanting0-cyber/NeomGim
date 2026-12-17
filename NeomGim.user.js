@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NeomGim
 // @namespace    neomgim
-// @version      1.50.0
+// @version      1.51.0
 // @description  이제 편하게 넘김.
 // @match        https://hitomi.la/*
 // @run-at       document-start
@@ -24,7 +24,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.50.0';
+  const VERSION = '1.51.0';
   const LANG = 'korean';
   const KOREAN_LINK = `/index-${LANG}.html`;
   const TOP_W = 760;
@@ -1926,6 +1926,10 @@
   }
 
   function goSite() {
+    // 홈에 머물던 자리가 기록돼 있으면 그 자리로 되돌아가게 한다
+    try {
+      if (sessionStorage.getItem('hk_scroll:' + KOREAN_LINK) != null) sessionStorage.setItem('hk_home', '1');
+    } catch (e) {}
     leaveTo(KOREAN_LINK);
   }
 
@@ -2014,6 +2018,15 @@
     } catch (e) {}
   }
 
+  // 목록을 떠날 때는 언제든(검색·다른 목록·홈 버튼으로 이동 포함) 지금 자리를 기록해 둔다
+  if (!IS_READER && !IS_WORK_PAGE) window.addEventListener('pagehide', () => {
+    try {
+      const c = document.documentElement.classList;
+      // 되살리는 중(아직 제자리 전)에 떠나면 덮어쓰지 않는다
+      if (c.contains('hk-restoring') || c.contains('hk-boot')) return;
+      if (document.querySelector('.hk-card-host')) saveScroll();
+    } catch (e) {}
+  });
   function saveScroll() {
     saveSnap();
     savePageCache();
