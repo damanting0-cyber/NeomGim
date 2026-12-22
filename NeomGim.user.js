@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NeomGim
 // @namespace    neomgim
-// @version      1.51.0
+// @version      1.52.0
 // @description  이제 편하게 넘김.
 // @match        https://hitomi.la/*
 // @run-at       document-start
@@ -24,7 +24,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.51.0';
+  const VERSION = '1.52.0';
   const LANG = 'korean';
   const KOREAN_LINK = `/index-${LANG}.html`;
   const TOP_W = 760;
@@ -184,6 +184,7 @@
     mergeTitles: true,
     blockOn: true,
     adBlock: true,
+    glass: true,
     priv: false,
     jSort: 'date',
   };
@@ -1702,6 +1703,32 @@
     @keyframes hkPctIn { to { opacity: 1; } }
     @media (prefers-reduced-motion: reduce) { .hk-ph::after { animation: none; } }
     ` : ''}
+
+    /* 리퀴드 글래스: unzoid/liquid-glass (MIT) 의 어두운 유리 값(서리 10px · 채도 · 위아래 빛 테두리 · 윤광 · 가는 외곽선)을 CSS 로 옮긴 것 */
+    .root.lg .pill, .root.lg .hfix, .root.lg .filt, .root.lg .panel, .root.lg .toast, .root.lg .ask,
+    .root.lg .panel.cpop, .root.lg .cmenu, .root.lg .jfoot, .root.lg .hhead > .seg {
+      background-color: rgba(30, 30, 38, 0.52) !important;
+      background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.13) 0, rgba(255, 255, 255, 0.02) 16px,
+        rgba(255, 255, 255, 0) calc(100% - 12px), rgba(255, 255, 255, 0.07) 100%) !important;
+      border-color: rgba(255, 255, 255, 0.12);
+      box-shadow: inset 0 1px 0.5px rgba(255, 255, 255, 0.42), inset 0 -1px 0.5px rgba(255, 255, 255, 0.22),
+        inset 0 0 14px rgba(255, 255, 255, 0.07), 0 0 0 0.5px rgba(0, 0, 0, 0.46), 0 8px 40px rgba(0, 0, 0, 0.3);
+      -webkit-backdrop-filter: blur(11px) saturate(1.9) brightness(1.04);
+      backdrop-filter: blur(11px) saturate(1.9) brightness(1.04);
+    }
+    /* 글자가 많은 창은 뒤가 비쳐도 읽히게 조금 더 진하게 */
+    .root.lg .panel, .root.lg .panel.cpop, .root.lg .cmenu, .root.lg .toast, .root.lg .ask {
+      background-color: rgba(26, 26, 33, 0.7) !important;
+      -webkit-backdrop-filter: blur(20px) saturate(1.8); backdrop-filter: blur(20px) saturate(1.8);
+    }
+    .root.lg .panel { transition: max-height .3s var(--ease), background-color .25s ease; }
+    .root.lg .panel.blooming, .root.lg .toast.blooming {
+      -webkit-backdrop-filter: none !important; backdrop-filter: none !important;
+      background-color: rgba(34, 34, 42, 0.95) !important;
+    }
+    .root.lg .hfix.active, .root.lg .bar .ib.pr, .root.lg .filt.pr, .root.lg .hfix.pr {
+      background-color: rgba(255, 255, 255, 0.2) !important;
+    }
   `;
 
   function onRoot(fn) {
@@ -2572,14 +2599,19 @@
       sessionStorage.setItem(PC_KEY, JSON.stringify(o));
     } catch (e) {}
   }
+  // 화면에 쌓아 두는 원본은 최근 15쪽까지만
+  function trimPageHtml() {
+    Object.keys(pageHtml).slice(0, -15).forEach(k => { delete pageHtml[k]; });
+  }
   function fetchCards(url, expect) {
     const c = cachedCards(url);
     if (c) {
       pageHtml[url] = c.map(n => n.outerHTML);
+      trimPageHtml();
       return Promise.resolve(c);
     }
     return fetchCardsFast(url).then(list => list || fetchCardsFrame(url, expect)).then(list => {
-      if (list && list.length) { try { pageHtml[url] = list.map(n => n.outerHTML); } catch (e) {} }
+      if (list && list.length) { try { pageHtml[url] = list.map(n => n.outerHTML); trimPageHtml(); } catch (e) {} }
       return list;
     });
   }
@@ -2665,6 +2697,7 @@
     });
     inf.loading = false;
     if (added) {
+      inf.skipped = 0;
       inf.page = n;
       loadedPages = n;
       setStatus('');
@@ -2672,6 +2705,11 @@
       prefetchNext();
       if (inf.restore && inf.page < inf.restore) setTimeout(loadNext, 0);
       else { inf.restore = 0; kickInfinite(); }
+    } else if (cards && cards.length && (inf.skipped = (inf.skipped || 0) + 1) <= 3) {
+      inf.page = n;
+      loadedPages = n;
+      setStatus('');
+      setTimeout(loadNext, 0);
     } else {
       inf.stopped = true;
       inf.restore = 0;
@@ -2827,6 +2865,7 @@
   }
 
   let keepT = [];
+  let keepOff = null;
   function endRestore() {
     const was = document.documentElement && document.documentElement.classList.contains('hk-restoring');
     try { document.documentElement.classList.remove('hk-restoring'); } catch (e) {}
@@ -2837,9 +2876,14 @@
   function guardScroll(goal) {
     if (!(goal > 40)) return;
     keepT.forEach(clearTimeout);
+    if (keepOff) keepOff();
     let touched = false;
-    const stop = () => { touched = true; };
-    ['touchstart', 'wheel', 'keydown', 'pointerdown'].forEach(t => window.addEventListener(t, stop, { once: true, passive: true, capture: true }));
+    const types = ['touchstart', 'wheel', 'keydown', 'pointerdown'];
+    const stop = () => { touched = true; off(); };
+    const off = () => types.forEach(t => window.removeEventListener(t, stop, true));
+    keepOff = off;
+    types.forEach(t => window.addEventListener(t, stop, { passive: true, capture: true }));
+    setTimeout(off, 2200);
     keepT = [80, 250, 600, 1200, 2000].map(ms => setTimeout(() => {
       if (touched) return;
       const maxY = document.documentElement.scrollHeight - window.innerHeight;
@@ -2913,6 +2957,8 @@
   function loadGG() {
     if (GG.ok && Date.now() - GG.at < 10 * 60 * 1000) return Promise.resolve(true);
     if (GG.loading) return GG.loading;
+    // 못 받았으면 30초 동안은 다시 부르지 않는다
+    if (GG.failAt && Date.now() - GG.failAt < 30000) return Promise.resolve(false);
     const urls = ['https://ltn.gold-usergeneratedcontent.net/gg.js', 'https://ltn.hitomi.la/gg.js'];
     const tryOne = i => {
       if (i >= urls.length) return Promise.resolve(false);
@@ -2920,7 +2966,7 @@
       return gmGet(u).catch(() => fetchT(u, { credentials: 'omit' }, 8000).then(r => (r.ok ? r.text() : '')))
         .then(t => parseGG(t) || tryOne(i + 1)).catch(() => tryOne(i + 1));
     };
-    GG.loading = tryOne(0).then(ok => { GG.loading = null; return ok; });
+    GG.loading = tryOne(0).then(ok => { GG.loading = null; GG.failAt = ok ? 0 : Date.now(); return ok; });
     return GG.loading;
   }
   function ggImgUrl(f, dir, ext) {
@@ -3271,8 +3317,14 @@
 
     const ctrl = new AbortController();
     preBusy.set(idx, ctrl);
-    const finish = ok => {
+    // 취소된 요청의 뒤늦은 정리가, 같은 장에 새로 건 요청을 지우지 않게 한다
+    const drop = () => {
+      if (preBusy.has(idx) && preBusy.get(idx) !== ctrl) return false;
       preBusy.delete(idx);
+      return true;
+    };
+    const finish = ok => {
+      drop();
       if (ok) { preDone.add(idx); preFailAt.delete(idx); preStat.ok++; }
       else { preFailAt.set(idx, Date.now()); preStat.fail++; preStat.err = String(u).slice(0, 60); }
     };
@@ -3313,13 +3365,13 @@
       })
       .then(() => finish(true))
       .catch(err => {
-        if (ctrl.signal.aborted) { preBusy.delete(idx); preProg.delete(idx); return; }
+        if (ctrl.signal.aborted) { if (drop()) preProg.delete(idx); return; }
         hlog('내려받기 실패, 그림으로 다시', idx + 1, String(err));
         preProg.set(idx, -1);
         const im = new Image();
         im.decoding = 'async';
         im.onload = () => {
-          if (ctrl.signal.aborted) { preBusy.delete(idx); preProg.delete(idx); return; }
+          if (ctrl.signal.aborted) { if (drop()) preProg.delete(idx); return; }
           if (im.decode) im.decode().catch(() => {});
           preProg.set(idx, 1);
           preBlob.set(idx, u);
@@ -3356,17 +3408,6 @@
         && !preDone.has(i) && !preBusy.has(i)
         && !(preFailAt.has(i) && Date.now() - preFailAt.get(i) < 8000);
 
-      if (!currentPageReady()) return;
-      const quiet = isQuiet();
-      if (preBusy.size < (quiet ? 1 : 2)) {
-        let next = -1;
-        for (let d = 1; d < files.length && d <= PRE_KEEP_AHEAD && next < 0; d++) {
-          if (quiet && d > 1) break;
-          if (ok(cur + d)) next = cur + d;
-          else if (!quiet && d <= PRE_KEEP_BEHIND && ok(cur - d)) next = cur - d;
-        }
-        if (next >= 0) preloadPage(gid, files, next);
-      }
       preBusy.forEach((c, i) => {
         if (i < cur - PRE_KEEP_BEHIND || i > cur + PRE_KEEP_AHEAD) {
           try { c.abort(); } catch (e) {}
@@ -3383,6 +3424,17 @@
           preProg.delete(i);
         }
       });
+      if (!currentPageReady()) return;
+      const quiet = isQuiet();
+      if (preBusy.size < (quiet ? 1 : 2)) {
+        let next = -1;
+        for (let d = 1; d < files.length && d <= PRE_KEEP_AHEAD && next < 0; d++) {
+          if (quiet && d > 1) break;
+          if (ok(cur + d)) next = cur + d;
+          else if (!quiet && d <= PRE_KEEP_BEHIND && ok(cur - d)) next = cur - d;
+        }
+        if (next >= 0) preloadPage(gid, files, next);
+      }
     }
 
     let waited = 0;
@@ -3723,7 +3775,7 @@
 
     sh.innerHTML = `
       <style>${PANEL_CSS}</style>
-      <div class="root${settings.priv ? ' priv' : ''}${IS_READER ? ' rd' : ''}" id="root">
+      <div class="root${settings.glass ? ' lg' : ''}${settings.priv ? ' priv' : ''}${IS_READER ? ' rd' : ''}" id="root">
         <div class="scrim" id="scrim"></div>
         <div class="glass" id="glass"></div>
         ${IS_WORK_PAGE ? '' : '<div class="fxtop"></div><div class="fxbot"></div>'}
@@ -5292,6 +5344,7 @@
         ['infinite', 'Unlimited scroll'],
         ['blockOn', 'Block'],
         ['adBlock', 'Ad Block'],
+        ['glass', '리퀴드 글래스'],
         ['priv', '비공개'],
         ['enabled', '사용']
       ].forEach(([key, label]) => {
@@ -5322,6 +5375,7 @@
           setTog(t, settings[key]);
           if (key === 'blockOn') { applyBlocks(); mergeDuplicates(); }
           if (key === 'priv') applyPriv();
+          if (key === 'glass') root.classList.toggle('lg', settings.glass);
           if (key === 'preload' && settings.preload) {
             if (IS_READER) initReaderPreload();
             else warmPages();
@@ -5445,6 +5499,7 @@
         [HI.globe, 'Only Korean', '한국어 작품만 보여요. 바꾸면 새로고침해서 적용해요.'],
         [HI.inf, 'Unlimited scroll', '목록을 끝없이 이어 붙여요.'],
         [HI.block, 'Block', '차단한 작품 · 작가를 숨겨요. 차단 목록에서 풀 수 있어요.'],
+        [HI.frame, '리퀴드 글래스', '버튼과 팝업을 유리처럼 보이게 해요. 끄면 예전의 진한 모양이에요.'],
         [HI.hold, '비공개', '섬네일과 작품 페이지를 흐리게 가려요. 꾹 누르고 있는 동안만 보이고, 작품에서는 끌어서 넘기기가 막혀요.'],
         [HI.H, '사용', '끄고 새로고침하면 NeomGim 이 멈추고 히토미 원래 화면이 나와요. 오른쪽 아래 \'NeomGim 켜기\' 로 다시 켜요.'],
         [HI.block, 'Ad Block', '광고 스크립트, 새 창 광고, 광고 칸을 막아요. 바꾸면 새로고침해서 적용해요.'],
@@ -5951,7 +6006,7 @@
       if (metaSheet) s.adoptedStyleSheets = [metaSheet];
       else { const st = document.createElement('style'); st.textContent = PANEL_CSS; s.appendChild(st); }
       const mroot = document.createElement('div');
-      mroot.className = 'root';
+      mroot.className = 'root' + (settings.glass ? ' lg' : '');
       const pop = document.createElement('div');
       pop.className = 'cpop panel pill';
       mroot.appendChild(pop);
@@ -6268,7 +6323,7 @@
         popClose(panel, glass, () => {
           if (my !== swapSeq) return;
           resetPanelStyle();
-          if (!panelMode) panel.textContent = '';
+          if (!panelMode) { if (thumbIO) thumbIO.disconnect(); panel.textContent = ''; }
           panel.classList.remove('top', 'hist', 'sortp');
           syncKeyboard();
         }, btnFor[prev] ? $(btnFor[prev]) : null);
@@ -6277,6 +6332,7 @@
     }
 
     function paintMode(mode) {
+      if (thumbIO) thumbIO.disconnect();
       panel.scrollTop = 0;
       RENDERERS[mode]();
       panel.classList.toggle('mini', mode === 'home');
@@ -7535,7 +7591,7 @@
     if (!now && out) { holdLayer = out; spinLater(my); }
     const readyP = now
       ? Promise.resolve({ src: now.src, nw: now.naturalWidth, nh: now.naturalHeight })
-      : (files ? waitPage(gid, files, next - 1, 10000, attrBefore) : waitRealImg(attrBefore, 10000));
+      : (files ? waitPage(gid, files, next - 1, 10000, attrBefore, () => my === turnSeq) : waitRealImg(attrBefore, 10000));
 
     readyP.then(info => {
       pendingIn--;
@@ -8349,11 +8405,11 @@
   const OURS_SEL = '#hk-host, #hk-fx-ov, #hk-cover, #hk-sentinel, #hk-bg, #hk-empty, .hk-zoom, .hk-wrap, .hk-card-host, .hk-meta-host, .hk-glare';
   const isOursNode = n => !!(n && n.nodeType === 1 && n.closest && n.closest(OURS_SEL));
   const observer = new MutationObserver(muts => {
-    if (runT) return;
     // 이 스크립트가 만든 노드(카드 껍데기, 상태 문구 등)만 바뀐 경우는 다시 돌지 않는다
     const ours = (n, m) => isOursNode(n) || (n.nodeType !== 1 && isOursNode(m.target));
     if (muts.every(m => [...m.addedNodes, ...m.removedNodes].every(n => ours(n, m)))) return;
     if (muts.some(m => !isOursNode(m.target) && !(m.target.closest && m.target.closest('.gallery-content')))) nativeDirty = true;
+    if (runT) return;
     runT = setTimeout(() => {
       runT = 0;
       run();
