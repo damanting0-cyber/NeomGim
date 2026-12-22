@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NeomGim
 // @namespace    neomgim
-// @version      1.52.0
+// @version      1.52.1
 // @description  이제 편하게 넘김.
 // @match        https://hitomi.la/*
 // @run-at       document-start
@@ -24,7 +24,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '1.52.0';
+  const VERSION = '1.52.1';
   const LANG = 'korean';
   const KOREAN_LINK = `/index-${LANG}.html`;
   const TOP_W = 760;
@@ -2893,8 +2893,29 @@
 
   function giveUpScroll() {
     if (inf && inf.restore) { setTimeout(giveUpScroll, 3000); return; }
+    // 느린 폰에서는 목록이 5초 뒤에야 뜨기도 한다: 화면은 보여 주되, 목록이 올 때까지(최대 30초) 자리를 기억한다
+    if (scrollTarget != null && !document.querySelector('.hk-card-host') && performance.now() < 30000) {
+      endRestore();
+      waitTouch();
+      setTimeout(giveUpScroll, 1000);
+      return;
+    }
+    // 카드가 막 뜬 참이면 쪽을 이어 붙일 시간을 조금 더 준다
+    if (scrollTarget != null && waitingTouch === 1) { waitingTouch = 2; setTimeout(giveUpScroll, 3000); return; }
     scrollTarget = null;
     endRestore();
+  }
+  // 기다리는 동안 사용자가 직접 움직이면 되돌리지 않는다
+  let waitingTouch = 0;
+  function waitTouch() {
+    if (waitingTouch) return;
+    waitingTouch = 1;
+    const types = ['touchstart', 'wheel', 'keydown', 'pointerdown'];
+    const stop = () => {
+      scrollTarget = null;
+      types.forEach(t => window.removeEventListener(t, stop, true));
+    };
+    types.forEach(t => window.addEventListener(t, stop, { passive: true, capture: true }));
   }
 
   function hkImageUrl(file) {
@@ -6829,6 +6850,7 @@
     const frames = [], qs0 = [];
     for (let i = 0; i < P_FR; i++) { const q = pEase(i / (P_FR - 1)); qs0.push(q); frames.push(pose(q)); }
     const a = el.animate(frames, { duration: P_DUR, easing: 'linear', fill: 'forwards' });
+    if (!a) { el.classList.remove('hk-pressing'); glare.remove(); return none; }
     a.id = 'hk-press';
     const ga = glare.animate(qs0.map(glow), { duration: P_DUR, easing: 'linear', fill: 'forwards' });
     let done = false;
